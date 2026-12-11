@@ -32,6 +32,8 @@ header{display:flex;justify-content:space-between;align-items:center;gap:10px}
 .tag{font-size:10px;letter-spacing:.2em;color:var(--mute)}
 .price{font-size:38px;font-weight:700;letter-spacing:-.02em;margin:6px 0 4px}
 .meta{font-size:12px;color:var(--acc)}
+.meta.up{color:var(--up)}
+.meta.dn{color:var(--down)}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:0}
 .pair>div:last-child{border-left:1px solid var(--line);padding-left:14px}
 .pair .price{font-size:clamp(19px,6.2vw,27px);margin:8px 0 10px;white-space:nowrap}
@@ -97,6 +99,7 @@ button#clr{border-color:var(--line);color:var(--mute)}
 
   <details>
     <summary>&#9662; LOG &amp; TOOLS</summary>
+    <p class="note" id="dbg"></p>
     <p class="note" id="note">Coin-flip range appears once predictions are scored.</p>
     <div class="wrapx">
       <table><thead><tr><th>WINDOW</th><th>CALL</th><th>CONF</th><th>TARGET</th><th>FINAL</th><th></th></tr></thead>
@@ -179,9 +182,9 @@ function oddsOver(cs,price,target,p,mins){
 // live bias correction: if recent calls say OVER more/less often than reality, nudge the lean
 function biasShift(){
   const r=log.filter(x=>x.pbase!=null).slice(-50);
-  if(r.length<10)return 0;
+  if(r.length<30)return 0;
   const m=mean(r.map(x=>(x.over?1:0)-x.pbase));
-  return Math.max(-0.5,Math.min(0.5,4*m));
+  return Math.max(-0.25,Math.min(0.25,2*m));
 }
 const predict=(m,x)=>sig(m.b+x.reduce((s,v,j)=>s+((v-m.mu[j])/m.sg[j])*m.w[j],0));
 
@@ -220,7 +223,8 @@ async function tick(){
     const wc=cs.find(x=>x.t===ws/1000),prev=cs.find(x=>x.t===ws/1000-60);
     // Prefer official Kalshi floor_strike (60s BRTI avg before open). Fall back to Coinbase candle open.
     const coinTarget=wc?wc.o:(prev?prev.c:null);
-    const target=kalshiStrike || coinTarget;
+    const kOK=kalshiStrike&&(coinTarget==null||Math.abs(kalshiStrike-coinTarget)/coinTarget<0.0015); // >0.15% apart = stale/wrong
+    const target=kOK?kalshiStrike:coinTarget;
     last.c=price;last.h=Math.max(last.h,price);last.l=Math.min(last.l,price);
     if(cs.length>1)last.v=cs[cs.length-2].v;
     const f=features(cs).pop(), praw=f?predict(model,f):null;
@@ -230,6 +234,7 @@ async function tick(){
     const ready=p!==null&&target!==null;
     const pOver=ready?oddsOver(cs,price,target,p,mins):null;
     const pBase=ready?oddsOver(cs,price,target,praw,mins):null;
+    if(ready)$("dbg").textContent=`DEBUG raw ${praw.toFixed(3)} · adj ${p.toFixed(3)} · shift ${shift.toFixed(2)} · odds ${(pOver*100).toFixed(0)}% · price ${price.toFixed(2)} · target ${target.toFixed(2)} · coinbase open ${coinTarget==null?"n/a":coinTarget.toFixed(2)} · kalshi ${kalshiStrike?kalshiStrike.toFixed(2):"n/a"}${kalshiStrike&&!kOK?" (ignored: mismatch)":""}`;
 
     // score finished windows using the close of the last minute of the window
     pending=pending.filter(q=>{
@@ -255,8 +260,9 @@ async function tick(){
     if(target!==null){
       const d=price-target;
       $("target").textContent="$"+fmt(target);
-      const src=kalshiStrike?"Kalshi":"Coinbase";
+      const src=kOK?"Kalshi":"Coinbase";
       $("gap").textContent=`${d>=0?"up":"down"} $${fmt(Math.abs(d))} from target · ${src}`;
+      $("gap").className="meta "+(d>=0?"up":"dn");
       if(pOver!==null)$("live").textContent=`${(pOver*100).toFixed(0)}% chance to finish up`;
     }
     if(q){
